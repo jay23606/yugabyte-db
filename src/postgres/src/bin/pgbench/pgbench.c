@@ -6421,7 +6421,13 @@ printProgressReport(TState *threads, int64 test_start, pg_time_usec_t now,
 		ysql_bench_metric_entry->average_latency = latency * 1000;
 		ysql_bench_metric_entry->failure_count_sum += failures;
 		ysql_bench_metric_entry->success_count_sum += tps;
-		ysql_bench_metric_entry->latency_sum += latency * 1000;
+		/*
+		 * Cast before the compound assignment: GCC lowers a floating-point
+		 * operand on a C11 atomic compound assignment to a call to
+		 * __atomic_feraiseexcept, which is unresolved when pgbench is linked
+		 * with gcc 11 (CentOS 7 devtoolset-11).
+		 */
+		ysql_bench_metric_entry->latency_sum += (uint64) (latency * 1000);
 	}
 
 	if (throttle_delay)
