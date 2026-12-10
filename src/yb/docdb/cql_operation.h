@@ -104,10 +104,13 @@ class QLWriteOperation :
   // Initialize hashed_doc_key_ and/or pk_doc_key_.
   Status InitializeKeys(bool hashed_key, bool primary_key);
 
+  // If the clustering row does not exist, table_row is cleared. When static_row is non-null, the
+  // static columns are copied into it first, so that expressions can still read them.
   Status ReadColumns(const DocOperationApplyData& data,
                      dockv::ReaderProjection *static_projection,
                      dockv::ReaderProjection *non_static_projection,
-                     qlexpr::QLTableRow* table_row);
+                     qlexpr::QLTableRow* table_row,
+                     qlexpr::QLTableRow* static_row = nullptr);
 
   Status PopulateConditionalDmlRow(const DocOperationApplyData& data,
                                    bool should_apply,
@@ -148,9 +151,11 @@ class QLWriteOperation :
 
   Status UpdateIndexes(const qlexpr::QLTableRow& current_row, const qlexpr::QLTableRow& new_row);
 
+  // expr_row is the row that SET expressions are evaluated against; it differs from existing_row
+  // only when the clustering row is missing but the static columns exist.
   Status ApplyUpsert(
       const DocOperationApplyData& data, const qlexpr::QLTableRow& existing_row,
-      qlexpr::QLTableRow* new_row);
+      const qlexpr::QLTableRow& expr_row, qlexpr::QLTableRow* new_row);
   Status ApplyDelete(
       const DocOperationApplyData& data, qlexpr::QLTableRow* existing_row,
       qlexpr::QLTableRow* new_row);

@@ -480,7 +480,8 @@ Status QLWriteOperation::GetDocPaths(
 Status QLWriteOperation::ReadColumns(const DocOperationApplyData& data,
                                      dockv::ReaderProjection *param_static_projection,
                                      dockv::ReaderProjection *param_non_static_projection,
-                                     QLTableRow* table_row) {
+                                     QLTableRow* table_row,
+                                     QLTableRow* static_row) {
   auto *static_projection = param_static_projection;
   auto *non_static_projection = param_non_static_projection;
 
@@ -533,7 +534,13 @@ Status QLWriteOperation::ReadColumns(const DocOperationApplyData& data,
       }
     } else {
       // If no non-static column is found, the row does not exist and we should clear the static
-      // columns in the map to indicate the row does not exist.
+      // columns in the map to indicate the row does not exist. The static values are still
+      // needed by SET expressions (e.g. SET s = s + 1), so keep a copy of them aside.
+      if (static_row) {
+        for (const auto& column : static_projection->columns) {
+          static_row->CopyColumn(column.id, *table_row);
+        }
+      }
       table_row->Clear();
     }
     data.read_restart_data->MakeAtLeast(VERIFY_RESULT(iterator.GetReadRestartData()));
@@ -993,10 +1000,14 @@ Status QLWriteOperation::Apply(const DocOperationApplyData& data) {
   data.doc_write_batch->SetDocReadContext(doc_read_context_);
 
   QLTableRow existing_row;
+  // Static columns of the partition, kept when the clustering row is missing. Only used as the
+  // source for SET expressions; the IF condition and row existence still use existing_row.
+  QLTableRow static_row;
   if (request_.has_if_expr()) {
     // Check if the if-condition is satisfied.
     dockv::ReaderProjection static_projection, non_static_projection;
-    RETURN_NOT_OK(ReadColumns(data, &static_projection, &non_static_projection, &existing_row));
+    RETURN_NOT_OK(ReadColumns(
+        data, &static_projection, &non_static_projection, &existing_row, &static_row));
     bool should_apply = VERIFY_RESULT(EvalCondition(request_.if_expr().condition(), existing_row));
     // Set the response accordingly.
     response_->set_applied(should_apply);
@@ -1021,7 +1032,7 @@ Status QLWriteOperation::Apply(const DocOperationApplyData& data) {
 
     TEST_PAUSE_IF_FLAG(TEST_pause_write_apply_after_if);
   } else if (RequireReadForExpressions(request_) || request_.returns_status()) {
-    RETURN_NOT_OK(ReadColumns(data, nullptr, nullptr, &existing_row));
+    RETURN_NOT_OK(ReadColumns(data, nullptr, nullptr, &existing_row, &static_row));
     if (request_.returns_status()) {
       RETURN_NOT_OK(PopulateStatusRow(data, /* should_apply = */ true, existing_row, &rowblock_));
     }
@@ -1059,7 +1070,8 @@ Status QLWriteOperation::Apply(const DocOperationApplyData& data) {
     // primary key at least.
     case QLWriteRequestPB::QL_STMT_INSERT:
     case QLWriteRequestPB::QL_STMT_UPDATE:
-      RETURN_NOT_OK(ApplyUpsert(data, existing_row, &new_row));
+      RETURN_NOT_OK(ApplyUpsert(
+          data, existing_row, existing_row.IsEmpty() ? static_row : existing_row, &new_row));
       break;
     case QLWriteRequestPB::QL_STMT_DELETE:
       RETURN_NOT_OK(ApplyDelete(data, &existing_row, &new_row));
@@ -1082,7 +1094,8 @@ DocPath QLWriteOperation::MakeSubPath(const ColumnSchema& column_schema, ColumnI
 }
 
 Status QLWriteOperation::ApplyUpsert(
-    const DocOperationApplyData& data, const QLTableRow& existing_row, QLTableRow* new_row) {
+    const DocOperationApplyData& data, const QLTableRow& existing_row,
+    const QLTableRow& expr_row, QLTableRow* new_row) {
   ApplyContext context = {
     .data = &data,
     .control_fields = ValueControlFields {
@@ -1154,10 +1167,10 @@ Status QLWriteOperation::ApplyUpsert(
       col_map[column_id].emplace_back(&column_value);
     } else if (!column_value.subscript_args().empty()) {
       RETURN_NOT_OK(ApplyForSubscriptArgs(
-          column_value, existing_row, context, column_schema, column_id));
+          column_value, expr_row, context, column_schema, column_id));
     } else {
       RETURN_NOT_OK(ApplyForRegularColumns(
-          column_value, existing_row, context, column_schema, column_id, new_row));
+          column_value, expr_row, context, column_schema, column_id, new_row));
     }
 
     return Status::OK();

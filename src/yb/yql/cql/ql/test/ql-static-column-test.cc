@@ -281,5 +281,22 @@ TEST_F(TestQLStaticColumn, TestPagingSelect) {
   }
 }
 
+// SET s = s + 1 must read the stored static value even when the named clustering row does not
+// exist yet; reading it as NULL would overwrite the static value with NULL.
+TEST_F(TestQLStaticColumn, TestStaticIncrementWithMissingClusteringRow) {
+  ASSERT_NO_FATALS(CreateSimulatedCluster());
+  TestQLProcessor *processor = GetQLProcessor();
+
+  EXEC_VALID_STMT("CREATE TABLE sc_incr "
+                  "(k int, c int, s int STATIC, v int, PRIMARY KEY ((k), c));");
+  EXEC_VALID_STMT("UPDATE sc_incr SET s = 10 WHERE k = 3;");
+  EXEC_VALID_STMT("UPDATE sc_incr SET s = s + 1 WHERE k = 3 AND c = 1;");
+
+  CHECK_VALID_STMT("SELECT k, s FROM sc_incr WHERE k = 3;");
+  auto row_block = processor->row_block();
+  ASSERT_EQ(row_block->row_count(), 1);
+  EXPECT_EQ(row_block->row(0).column(1).int32_value(), 11);
+}
+
 } // namespace ql
 } // namespace yb
